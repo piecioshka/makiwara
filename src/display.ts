@@ -4,6 +4,7 @@ import bold from "ansi-bold";
 
 import * as logger from "./color-logs";
 import { BenchmarkResult } from "./make-requests";
+import { FetchResponse } from "./local-fetch";
 
 const SECOND_IN_MILLISECONDS = 1000;
 
@@ -14,27 +15,28 @@ const tableOptions: TableUserConfig = {
     },
 };
 
+function describeRequest(request: FetchResponse): string {
+    if (request.error !== undefined) {
+        return `Error ${request.error}`;
+    }
+    const code = request.status;
+    return `${code} ${HTTPStatusCodes.getReasonPhrase(code)}`;
+}
+
 function displayRequestsSummary(results: BenchmarkResult): void {
-    const aggregateResults = results.requests.reduce<Record<number, number>>(
+    const statuses = results.requests.reduce<Record<string, number>>(
         (acc, item) => {
-            acc[item.status] = acc[item.status] ? acc[item.status] + 1 : 1;
+            const label = describeRequest(item);
+            acc[label] = (acc[label] ?? 0) + 1;
             return acc;
         },
         {}
     );
 
-    const codes = Object.keys(aggregateResults).map(Number);
-
-    if (codes.length === 0) {
+    if (Object.keys(statuses).length === 0) {
         logger.error("No requests were made");
         return;
     }
-
-    const statuses = codes.reduce<Record<string, number>>((acc, code) => {
-        const label = HTTPStatusCodes.getReasonPhrase(code);
-        acc[`${code} ${label}`] = aggregateResults[code];
-        return acc;
-    }, {});
 
     const data: (string | number)[][] = [
         ["HTTP Status Code", "Requests quantity"].map(bold),
@@ -53,6 +55,7 @@ function displayBenchmarkSummary(results: BenchmarkResult): void {
         `${durationInSeconds.toLocaleString()} seconds`,
     ]);
     meta.push([bold("Times"), results.times]);
+    meta.push([bold("Errors"), results.errors]);
     console.log(table(meta, tableOptions));
 }
 

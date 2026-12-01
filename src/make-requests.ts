@@ -1,9 +1,23 @@
-import * as http from "http";
-
-// const makeRequest = require('node-fetch');
 import makeRequest, { FetchResponse } from "./local-fetch";
 
 const SECOND_IN_MILLISECONDS = 1000;
+
+/**
+ * Concurrent mode without `concurrency`: number of requests started at once
+ * in one time window (a single burst).
+ */
+export const MAX_CONCURRENT_REQUESTS = 512;
+
+export interface BenchmarkOptions {
+    /**
+     * Concurrent mode only: how many requests are kept in flight until the
+     * time window closes. Default: one burst of `MAX_CONCURRENT_REQUESTS`
+     * requests started at once.
+     */
+    concurrency?: number;
+    /** Timeout of a single request in milliseconds (default 10000) */
+    timeout?: number;
+}
 
 export interface BenchmarkResult {
     type: string;
@@ -11,108 +25,118 @@ export interface BenchmarkResult {
     endTime: number;
     duration: number;
     times: number;
+    /** Number of requests which failed without an HTTP response */
+    errors: number;
     requests: FetchResponse[];
-}
-
-function pause(timeoutInSeconds: number): Promise<void> {
-    return new Promise((resolve) => {
-        setTimeout(resolve, timeoutInSeconds * SECOND_IN_MILLISECONDS);
-    });
 }
 
 function status(i: number): void {
     process.stdout.write(`\rLoading: ${i} time(s)`);
 }
 
-async function makeRequestsInConcurrentMode(
+function errorCode(err: unknown): string {
+    if (err && typeof err === "object" && "code" in err && err.code) {
+        return String(err.code);
+    }
+    return err instanceof Error ? err.message : String(err);
+}
+
+async function safeRequest(
     url: string,
-    durationInSeconds: number
-): Promise<BenchmarkResult> {
+    options: BenchmarkOptions
+): Promise<FetchResponse> {
+    try {
+        return await makeRequest(url, {
+            agent: false,
+            timeout: options.timeout,
+        });
+    } catch (err) {
+        return { status: 0, text: "", error: errorCode(err) };
+    }
+}
+
+function assertDuration(durationInSeconds: number): void {
     if (isNaN(durationInSeconds)) {
         throw new TypeError("duration should be a number (ex. 1,3,5)");
     }
+}
 
-    const requests: FetchResponse[] = [];
-    const startTime = Date.now();
-    const durationInMilliseconds = durationInSeconds * SECOND_IN_MILLISECONDS;
-    let i = 0;
-
-    // eslint-disable-next-line no-constant-condition
-    while (true) {
-        const currentTime = Date.now();
-
-        if (i >= http.globalAgent.maxSockets) {
-            break;
-        }
-
-        if (currentTime > startTime + durationInMilliseconds) {
-            break;
-        }
-
-        i++;
-
-        status(i);
-
-        await makeRequest(url, { agent: false }).then((response) => {
-            requests.push(response);
-        });
+function assertConcurrency(concurrency: number | undefined): void {
+    if (
+        concurrency !== undefined &&
+        (!Number.isInteger(concurrency) || concurrency < 1)
+    ) {
+        throw new TypeError("concurrency should be a positive integer");
     }
+}
 
+function buildResult(
+    type: string,
+    startTime: number,
+    requests: FetchResponse[]
+): BenchmarkResult {
     const endTime = Date.now();
-    const wholeProcessDuration = endTime - startTime;
-
-    await pause(durationInSeconds);
-
     return {
-        type: "Concurrent",
+        type,
         startTime,
         endTime,
-        duration: wholeProcessDuration,
-        times: i,
+        duration: endTime - startTime,
+        times: requests.length,
+        errors: requests.filter((r) => r.error !== undefined).length,
         requests,
     };
 }
 
-async function makeRequestsInSequenceMode(
+async function makeRequestsInConcurrentMode(
     url: string,
-    durationInSeconds: number
+    durationInSeconds: number,
+    options: BenchmarkOptions = {}
 ): Promise<BenchmarkResult> {
-    if (isNaN(durationInSeconds)) {
-        throw new TypeError("duration should be a number (ex. 1,3,5)");
-    }
+    assertDuration(durationInSeconds);
+    assertConcurrency(options.concurrency);
+    const isBurst = options.concurrency === undefined;
+    const concurrency = options.concurrency ?? MAX_CONCURRENT_REQUESTS;
 
     const requests: FetchResponse[] = [];
     const startTime = Date.now();
-    const durationInMilliseconds = durationInSeconds * SECOND_IN_MILLISECONDS;
-    let i = 0;
+    const deadline = startTime + durationInSeconds * SECOND_IN_MILLISECONDS;
+    let started = 0;
 
-    // eslint-disable-next-line no-constant-condition
-    while (true) {
-        const currentTime = Date.now();
+    const canStartRequest = (): boolean =>
+        (!isBurst || started < MAX_CONCURRENT_REQUESTS) &&
+        Date.now() <= deadline;
 
-        if (currentTime > startTime + durationInMilliseconds) {
-            break;
+    // Each worker keeps one request in flight until the window closes
+    const worker = async (): Promise<void> => {
+        while (canStartRequest()) {
+            started++;
+            status(started);
+            requests.push(await safeRequest(url, options));
         }
+    };
 
-        i++;
+    await Promise.all(Array.from({ length: concurrency }, worker));
 
-        status(i);
+    return buildResult("Concurrent", startTime, requests);
+}
 
-        const response = await makeRequest(url, { agent: false });
-        requests.push(response);
+async function makeRequestsInSequenceMode(
+    url: string,
+    durationInSeconds: number,
+    options: BenchmarkOptions = {}
+): Promise<BenchmarkResult> {
+    assertDuration(durationInSeconds);
+
+    const requests: FetchResponse[] = [];
+    const startTime = Date.now();
+    const deadline = startTime + durationInSeconds * SECOND_IN_MILLISECONDS;
+
+    while (Date.now() <= deadline) {
+        status(requests.length + 1);
+        requests.push(await safeRequest(url, options));
     }
 
-    const endTime = Date.now();
-    const wholeProcessDuration = endTime - startTime;
-
-    return {
-        type: "Sequence",
-        startTime,
-        endTime,
-        duration: wholeProcessDuration,
-        times: i,
-        requests,
-    };
+    return buildResult("Sequence", startTime, requests);
 }
 
 export { makeRequest, makeRequestsInSequenceMode, makeRequestsInConcurrentMode };

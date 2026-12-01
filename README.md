@@ -24,14 +24,42 @@ npm install makiwara
 ```javascript
 const { benchmark } = require('makiwara');
 
-benchmark('https://example.org', [1, 5, 10], 'sequence')
-    .then((result) => {
-        console.log(result);
+benchmark('https://example.org', [1, 5, 10], 'concurrent', { concurrency: 10 })
+    .then((results) => {
+        console.log(results);
     })
     .catch((err) => {
         console.log(err);
     });
 ```
+
+`benchmark(url, timeLimits, strategy, options?)`:
+
+- `url` - address to benchmark,
+- `timeLimits` - list of time windows in seconds (all windows run at the same time),
+- `strategy` - `'sequence'` (one request after another) or `'concurrent'`,
+- `options.concurrency` - `concurrent` mode only: how many requests are kept in flight until the time window closes. Without it, `concurrent` mode sends one burst of 512 requests all at once and waits for them,
+- `options.timeout` - timeout of a single request in milliseconds (default `10000`).
+
+It resolves with one `BenchmarkResult` per time window:
+
+```typescript
+interface BenchmarkResult {
+    type: string; // "Sequence" or "Concurrent"
+    startTime: number; // timestamp (ms)
+    endTime: number; // timestamp (ms)
+    duration: number; // endTime - startTime (ms)
+    times: number; // number of requests sent
+    errors: number; // requests which failed without an HTTP response
+    requests: Array<{
+        status: number; // HTTP status code, 0 for a failed request
+        text: string; // response body
+        error?: string; // error code, ex. "ECONNREFUSED", "ETIMEDOUT"
+    }>;
+}
+```
+
+Network errors (refused connection, timeout, reset) do not stop the benchmark: they are counted in `errors` and shown as a separate `Error <code>` row in the CLI summary.
 
 ## CLI
 
@@ -46,18 +74,24 @@ makiwara --help
 ```
 
 ```text
-Usage: cli [options]
-
-Example:
-    makiwara -u https://localhost:3000 -t 10 -s sequence
+Usage: makiwara [options]
 
 Options:
-  -V, --version                         output the version number
-  -u, --url <url>                       Define URL to benchmark. Ex. https://example.org/
-  -t, --timelimit [numbers]             Define list of time thresholds (in seconds). Ex. 10,100,1000
+  -u, --url <url>              Define URL to benchmark. Ex. https://example.org/
+  -t, --timelimit [numbers]    Define list of time thresholds (in seconds). Ex. 10,100,1000
   -s, --strategy <concurrent|sequence>  Define strategy for making requests
-  -h, --help                            output usage information
+  -c, --concurrency <number>   Max requests in flight in concurrent mode
+                               (default: 512 requests sent all at once)
+  -v, --version                Show version number
+  -h, --help                   Show help
+
+Example:
+  makiwara -u https://localhost:3000 -t 10 -s sequence
 ```
+
+Default values: `--timelimit 1,3,5`, `--strategy concurrent`. In `concurrent` mode without `--concurrency` every request of the time window starts at once (one burst of 512 requests). With `--concurrency <n>` makiwara keeps `n` requests in flight until the time window closes.
+
+If the URL cannot be reached at all, the CLI prints the reason (ex. `Cannot reach http://127.0.0.1:1/ (connect ECONNREFUSED 127.0.0.1:1)`) and exits with code 1.
 
 ## Example
 
@@ -81,6 +115,8 @@ Result:
 ║ Effective Duration     │ 1.456 seconds                  ║
 ╟────────────────────────┼────────────────────────────────╢
 ║ Times                  │ 3                              ║
+╟────────────────────────┼────────────────────────────────╢
+║ Errors                 │ 0                              ║
 ╚════════════════════════╧════════════════════════════════╝
 
 ----------------------------------------------------
@@ -97,6 +133,8 @@ Result:
 ║ Effective Duration     │ 5.399 seconds                  ║
 ╟────────────────────────┼────────────────────────────────╢
 ║ Times                  │ 10                             ║
+╟────────────────────────┼────────────────────────────────╢
+║ Errors                 │ 0                              ║
 ╚════════════════════════╧════════════════════════════════╝
 ```
 

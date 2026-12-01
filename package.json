@@ -17,24 +17,21 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "coverage": "vitest run --coverage",
-    "prepublishOnly": "npm run build"
+    "pretest": "npm run build",
+    "prepack": "npm run build"
   },
   "dependencies": {
     "ansi-bold": "^0.1.1",
     "ansi-gray": "^0.1.1",
     "ansi-red": "^0.1.1",
     "ansi-yellow": "^0.1.1",
-    "axios": "^1.16.0",
     "http-status-codes": "^2.3.0",
     "is-url": "^1.2.4",
     "minimist": "^1.2.8",
-    "node-fetch": "^3.3.2",
     "table": "^6.9.0"
   },
   "overrides": {
-    "axios": "^1.16.0",
-    "fast-uri": "^3.1.2",
-    "form-data": "^4.0.6",
+    "fast-uri": "^3.1.9",
     "@babel/core": "^7.29.6"
   },
   "devDependencies": {

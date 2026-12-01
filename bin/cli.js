@@ -20,11 +20,12 @@ const pkg = require("../package.json");
 const STRATEGY_REGEXP = /^(concurrent|sequence)$/;
 
 const argv = minimist(process.argv.slice(2), {
-    string: ["url", "timelimit", "strategy"],
+    string: ["url", "timelimit", "strategy", "concurrency"],
     alias: {
         u: "url",
         t: "timelimit",
         s: "strategy",
+        c: "concurrency",
         v: "version",
         h: "help",
     },
@@ -40,6 +41,8 @@ Options:
   -u, --url <url>              Define URL to benchmark. Ex. https://example.org/
   -t, --timelimit [numbers]    Define list of time thresholds (in seconds). Ex. 10,100,1000
   -s, --strategy <concurrent|sequence>  Define strategy for making requests
+  -c, --concurrency <number>   Max requests in flight in concurrent mode
+                               (default: 512 requests sent all at once)
   -v, --version                Show version number
   -h, --help                   Show help
 
@@ -62,6 +65,7 @@ const options = {
     url: argv.url,
     timelimit: argv.timelimit,
     strategy: argv.strategy,
+    concurrency: argv.concurrency,
 };
 
 if (typeof options.url !== "string") {
@@ -90,9 +94,26 @@ if (!STRATEGY_REGEXP.test(options.strategy)) {
     logger.yellow(`Default strategy is: ${options.strategy}\n`);
 }
 
+const POSITIVE_INTEGER_REGEXP = /^[1-9]\d*$/;
+
+if (
+    options.concurrency !== undefined &&
+    !POSITIVE_INTEGER_REGEXP.test(options.concurrency)
+) {
+    displayHeader();
+    logger.red("Error: concurrency should be a positive integer\n");
+    displayHelp();
+}
+
 const url = options.url;
 const timeLimit = options.timelimit.split(",").map(Number);
 const strategy = options.strategy;
+const benchmarkOptions = {
+    concurrency:
+        options.concurrency === undefined
+            ? undefined
+            : Number(options.concurrency),
+};
 
 function displayDelimiter() {
     logger.gray("----------------------------------------------------\n");
@@ -106,7 +127,12 @@ function displayHeader() {
 
 async function sendTestRequest(testUrl) {
     console.log(`Start testing... ${bold(testUrl)}`);
-    const response = await makeRequest(testUrl, { agent: false });
+    let response;
+    try {
+        response = await makeRequest(testUrl, { agent: false });
+    } catch (err) {
+        throw new Error(`Cannot reach ${testUrl} (${err.message})`);
+    }
     if (response.status !== HTTP_STATUS.OK) {
         logger.red(`HTTP Status Code: ${bold(response.status)}`);
         logger.yellow(`Response Body: ${bold(response.text)}`);
@@ -123,7 +149,12 @@ async function main() {
         await sendTestRequest(url);
 
         console.log("Start benchmarking...");
-        const results = await benchmark(url, timeLimit, strategy);
+        const results = await benchmark(
+            url,
+            timeLimit,
+            strategy,
+            benchmarkOptions
+        );
         console.log("Benchmarking completed\n");
 
         results.forEach((result, index) => {
@@ -134,7 +165,9 @@ async function main() {
             }
         });
     } catch (err) {
-        logger.red(err);
+        logger.red(`Error: ${err.message}`);
+        // eslint-disable-next-line no-process-exit
+        process.exit(1);
     }
 
     // eslint-disable-next-line no-process-exit

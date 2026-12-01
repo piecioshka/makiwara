@@ -14,5 +14,5 @@
         "declarationDir": "types"
     },
     "include": ["src/**/*.ts", "src/**/*.d.ts"],
-    "exclude": ["**/*.spec.ts", "node_modules", "dist", "types"]
+    "exclude": ["**/*.spec.ts", "src/test-helpers.ts", "node_modules", "dist", "types"]
 }
